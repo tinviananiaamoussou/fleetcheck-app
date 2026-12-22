@@ -1,9 +1,9 @@
 "use strict";
 
 /* =========================================================================
-   FleetCheck — Lot 6 : comptes, rôles et synchronisation (Supabase)
+   FleetCheck — Lot 6 : comptes, rôles et synchronisation (Neon)
    Hors ligne d'abord : IndexedDB reste la source locale ; la synchro échange
-   des enregistrements avec la table « records » (voir supabase-lot6.sql).
+   des enregistrements avec la table « records » (voir neon-lot6.sql).
    Conflits : règle déterministe, SANS horloge — un enregistrement modifié
    localement depuis la dernière synchro n'est jamais écrasé par le serveur.
    Identifiants : chaque membre reçoit un « slot » ; ses nouveaux ids
@@ -11,7 +11,10 @@
    ========================================================================= */
 
 const FleetCloud = (() => {
-  const CFG = Object.assign({ url: "", anonKey: "" }, window.FLEET_CLOUD_CONFIG || {}); // ← à renseigner
+  const CFG = Object.assign({
+    authUrl: "https://ep-morning-cell-bhvlxgc5.neonauth.c-10.eu-central-1.aws.neon.tech/neondb/auth",
+    dataUrl: "https://ep-morning-cell-bhvlxgc5.apirest.c-10.eu-central-1.aws.neon.tech/neondb/rest/v1",
+  }, window.FLEET_CLOUD_CONFIG || {}); // URL publiques : la sécurité repose sur les règles RLS
   const DB = "fleetcheck", KEY = "fleetcheck_cloud", SLOT_BASE = 1e9;
   const STORES = ["vehicles", "maintenances", "issues", "garages", "documents", "fuel", "docphotos", "inspections"];
   const WRITE = { // miroir de fc_can() dans le SQL ; le serveur reste l'autorité
@@ -43,7 +46,7 @@ const FleetCloud = (() => {
     if (!el) { el = document.createElement("style"); el.id = "fc-role-css"; document.head.appendChild(el); }
     el.textContent = css.length ? css.join(",") + "{display:none!important}" : "";
   }
-  const configured = () => !!(CFG.url && CFG.anonKey);
+  const configured = () => !!(CFG.authUrl && CFG.dataUrl);
   const p = (r) => new Promise((res, rej) => { r.onsuccess = () => res(r.result); r.onerror = () => rej(r.error); });
   const done = (t) => new Promise((res, rej) => { t.oncomplete = res; t.onerror = t.onabort = () => rej(t.error); });
   const openDb = () => p(indexedDB.open(DB));
@@ -57,42 +60,44 @@ const FleetCloud = (() => {
   }
 
   /* ---------- HTTP / authentification ---------- */
-  async function api(path, { method = "GET", body, auth = true, headers = {} } = {}) {
-    const h = { apikey: CFG.anonKey, "Content-Type": "application/json", ...headers };
-    h.Authorization = "Bearer " + (auth ? await accessToken() : CFG.anonKey);
-    const r = await fetch(CFG.url + path, { method, headers: h, body: body ? JSON.stringify(body) : undefined });
+  async function request(url, { method = "GET", body, headers = {}, ...opt } = {}) {
+    const r = await fetch(url, { method, ...opt, headers: { "Content-Type": "application/json", ...headers },
+      body: body ? JSON.stringify(body) : undefined });
     const t = await r.text(); let j = null;
     try { j = t ? JSON.parse(t) : null; } catch (e) { j = t; }
-    if (!r.ok) throw new Error((j && (j.msg || j.message || j.error_description || j.error)) || "Erreur " + r.status);
+    if (!r.ok) throw Object.assign(new Error((j && (j.message || j.error)) || "Erreur " + r.status), { status: r.status });
     return j;
   }
-  function setSession(j) {
-    st.session = { access_token: j.access_token, refresh_token: j.refresh_token,
-      expires_at: Math.floor(Date.now() / 1000) + (j.expires_in || 3600),
-      uid: (j.user && j.user.id) || (st.session && st.session.uid) };
-    save();
-  }
+  const authApi = (path, body) => request(CFG.authUrl + path, { method: body ? "POST" : "GET", body, credentials: "include" });
+  const api = async (path, o = {}) => request(CFG.dataUrl + path,
+    { ...o, headers: { ...o.headers, Authorization: "Bearer " + await accessToken() } });
+  let jwt = null; // jeton court (15 min), gardé en mémoire seulement
   async function accessToken() {
-    const s = st.session;
-    if (!s) throw new Error("Non connecté");
-    if (Date.now() / 1000 < s.expires_at - 60) return s.access_token;
-    try {
-      setSession(await api("/auth/v1/token?grant_type=refresh_token", { method: "POST", auth: false, body: { refresh_token: s.refresh_token } }));
-    } catch (e) { throw new Error("Session expirée : reconnectez-vous"); }
-    return st.session.access_token;
+    if (!st.session) throw new Error("Non connecté");
+    if (jwt && Date.now() / 1000 < jwt.exp - 60) return jwt.token;
+    let j;
+    try { j = await authApi("/token"); }
+    catch (e) { if (e.status === 401) throw new Error("Session expirée : reconnectez-vous"); throw e; }
+    if (!j || !j.token) throw new Error("Session expirée : reconnectez-vous");
+    const claims = JSON.parse(atob(j.token.split(".")[1].replace(/-/g, "+").replace(/_/g, "/")));
+    jwt = { token: j.token, exp: claims.exp };
+    return j.token;
   }
+  function setSession(j, email) { jwt = null; st.session = { uid: j.user.id }; st.email = email; save(); }
   async function signUp(email, password) {
-    const j = await api("/auth/v1/signup", { method: "POST", auth: false, body: { email, password } });
-    if (!j.access_token) return false; // confirmation par e-mail requise
-    setSession(j); st.email = email; save(); return true;
+    const j = await authApi("/sign-up/email", { email, password, name: email.split("@")[0] });
+    if (!j.token) return false; // confirmation par e-mail requise
+    setSession(j, email); return true;
   }
   async function signIn(email, password) {
-    setSession(await api("/auth/v1/token?grant_type=password", { method: "POST", auth: false, body: { email, password } }));
-    st.email = email; save();
-    const r = await api(`/rest/v1/members?user_id=eq.${st.session.uid}&select=org_id,role,slot`);
+    setSession(await authApi("/sign-in/email", { email, password }), email);
+    const r = await api(`/members?user_id=eq.${st.session.uid}&select=org_id,role,slot`);
     if (r.length) { await attach(r[0]); }
   }
-  async function signOut() { st = {}; save(); applyRole(); }
+  async function signOut() {
+    try { await authApi("/sign-out", {}); } catch (e) { /* hors ligne : déconnexion locale */ }
+    jwt = null; st = {}; save(); applyRole();
+  }
 
   /* ---------- Organisation ---------- */
   async function isEmpty() {
@@ -134,12 +139,12 @@ const FleetCloud = (() => {
     localStorage.setItem(LAST, m.org_id); save(); applyRole();
     const db = await openDb(); try { await refreshIds(db); } finally { db.close(); }
   }
-  async function createOrg(name) { await attach((await api("/rest/v1/rpc/create_org", { method: "POST", body: { p_name: name } }))[0], true); }
+  async function createOrg(name) { await attach((await api("/rpc/create_org", { method: "POST", body: { p_name: name } }))[0], true); }
   async function joinOrg(code) {
     if (!(await isEmpty()) && !localStorage.getItem(LAST)) throw new Error("Cet appareil contient déjà des données locales : utilisez un appareil/navigateur vide pour rejoindre une organisation.");
-    await attach((await api("/rest/v1/rpc/join_org", { method: "POST", body: { p_code: code.trim() } }))[0]);
+    await attach((await api("/rpc/join_org", { method: "POST", body: { p_code: code.trim() } }))[0]);
   }
-  const createInvite = (role) => api("/rest/v1/rpc/create_invite", { method: "POST", body: { p_org: st.org, p_role: role } });
+  const createInvite = (role) => api("/rpc/create_invite", { method: "POST", body: { p_org: st.org, p_role: role } });
 
   /* ---------- Synchronisation ---------- */
   async function sync() {
@@ -151,7 +156,7 @@ const FleetCloud = (() => {
     try {
       await refreshIds(db);
       for (;;) { // 1) recevoir
-        const rows = await api(`/rest/v1/records?org_id=eq.${st.org}&rev=gt.${st.rev || 0}&order=rev.asc&limit=500&select=store,rid,data,rev,deleted`);
+        const rows = await api(`/records?org_id=eq.${st.org}&rev=gt.${st.rev || 0}&order=rev.asc&limit=500&select=store,rid,data,rev,deleted`);
         if (!rows.length) break;
         const names = [...new Set(rows.map((r) => r.store))].filter((s) => db.objectStoreNames.contains(s));
         if (names.length) {
@@ -182,7 +187,7 @@ const FleetCloud = (() => {
         try {
           for (let i = 0; i < rows.length; i += 200) {
             const part = rows.slice(i, i + 200);
-            await api("/rest/v1/records?on_conflict=org_id,store,rid", { method: "POST", headers: { Prefer: "resolution=merge-duplicates,return=minimal" },
+            await api("/records?on_conflict=org_id,store,rid", { method: "POST", headers: { Prefer: "resolution=merge-duplicates,return=minimal" },
               body: part.map(({ _k, _h, ...row }) => row) });
             part.forEach((r) => { if (r.deleted) delete st.synced[r._k]; else st.synced[r._k] = r._h; });
             rep.pushed += part.length;
@@ -212,7 +217,7 @@ const FleetCloud = (() => {
   function openPanel() {
     const when = st.last ? new Date(st.last).toLocaleString("fr-FR") : "jamais";
     let body;
-    if (!configured()) body = `<p class="desc">Le cloud n'est pas configuré : renseignez l'URL et la clé « anon » Supabase en haut de <code>cloud.js</code> (voir README).</p>`;
+    if (!configured()) body = `<p class="desc">Le cloud n'est pas configuré : renseignez l'URL et la adresses Neon en haut de <code>cloud.js</code> (voir README).</p>`;
     else if (!st.session) body = `
       <div class="field"><label for="cl-mail">E-mail</label><input id="cl-mail" type="email" autocomplete="username" /></div>
       <div class="field"><label for="cl-pw">Mot de passe (8 caractères min.)</label><input id="cl-pw" type="password" autocomplete="current-password" /></div>
