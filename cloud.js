@@ -152,6 +152,7 @@ const FleetCloud = (() => {
     if (!st.org) throw new Error("Aucune organisation");
     busy = true;
     const rep = { pulled: 0, pushed: 0, kept: 0, denied: [] };
+    const newInsp = [];
     const db = await openDb();
     try {
       await refreshIds(db);
@@ -164,15 +165,24 @@ const FleetCloud = (() => {
           for (const r of rows) {
             if (!names.includes(r.store)) continue;
             const os = t.objectStore(r.store), k = r.store + ":" + r.rid, cur = await p(os.get(r.rid)), was = st.synced[k];
-            if (cur ? hash(cur) !== (was === undefined ? (r.deleted ? null : hash(r.data)) : was) : was !== undefined) { rep.kept++; continue; } // modifié/supprimé localement : le local gagne
+            if (can(r.store) && (cur ? hash(cur) !== (was === undefined ? (r.deleted ? null : hash(r.data)) : was) : was !== undefined)) { rep.kept++; continue; } // modifié/supprimé localement : le local gagne
             if (r.deleted) { if (cur) { os.delete(r.rid); rep.pulled++; } delete st.synced[k]; }
-            else if (!cur || hash(cur) !== hash(r.data)) { os.put(r.data); rep.pulled++; st.synced[k] = hash(r.data); }
+            else if (!cur || hash(cur) !== hash(r.data)) { os.put(r.data); rep.pulled++; if (r.store === "inspections") newInsp.push(r.data); st.synced[k] = hash(r.data); }
             else st.synced[k] = hash(cur);
           }
           await done(t);
         }
         st.rev = rows[rows.length - 1].rev; save();
         if (rows.length < 500) break;
+      }
+      // Reporte le kilométrage des inspections reçues sur le véhicule (le gestionnaire le renvoie ensuite)
+      if (newInsp.length && db.objectStoreNames.contains("vehicles")) {
+        const t = db.transaction("vehicles", "readwrite"), os = t.objectStore("vehicles");
+        for (const i of newInsp) {
+          const v = await p(os.get(i.vehicleId));
+          if (v && i.mileage > (v.mileage || 0)) os.put({ ...v, mileage: i.mileage });
+        }
+        await done(t);
       }
       for (const s of WRITE[st.role] || []) { // 2) envoyer (magasins autorisés pour ce rôle)
         if (!db.objectStoreNames.contains(s)) continue;
