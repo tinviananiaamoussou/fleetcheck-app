@@ -441,3 +441,10 @@ a { color: inherit; text-decoration: none; }
 .share-line input{width:1.2rem;height:1.2rem}
 .received{display:block;font-size:.8rem;font-weight:600;color:var(--good)}
 .main{padding-bottom:10rem}
+
+/* Écran de démarrage */
+.splash{position:fixed;inset:0;z-index:999;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:.8rem;background:#031538;color:#fff;animation:splash-out .4s ease 1.8s forwards}
+.splash img{width:9rem;height:9rem;-webkit-mask:radial-gradient(closest-side,#000 75%,transparent);mask:radial-gradient(closest-side,#000 75%,transparent)}
+.splash strong{font-size:1.8rem}
+.splash span{position:absolute;bottom:calc(2rem + env(safe-area-inset-bottom,0px));font-size:.9rem;opacity:.8}
+@keyframes splash-out{to{opacity:0;visibility:hidden}}
