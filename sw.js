@@ -1,4 +1,4 @@
-const CACHE_NAME = "fleetcheck-v9";
+const CACHE_NAME = "fleetcheck-v10";
 const ASSETS = [
   "./",
   "./index.html",
@@ -10,7 +10,7 @@ const ASSETS = [
   "./inspection.js",
   "./costs.js",
   "./direction.js",
-  "./cloud.js",
+  "./partage.js",
   "./manifest.json",
   "./icon-192.png",
   "./icon-512.png",

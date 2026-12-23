@@ -386,17 +386,15 @@ function openLightbox(src) {
 async function openProfileModal() {
   const profile = await Data.getProfile();
   const overlay = openModal(`
-    <h3>Profil local</h3>
+    <h3>Mon profil</h3>
     <p class="desc">Ces informations restent sur cet appareil, comme toutes les données de l'application.</p>
     <div class="field"><label for="pf-org">Organisation</label>
       <input id="pf-org" value="${esc(profile?.organisation || "")}" placeholder="Ex : Ministère de la Santé — SAMU Cotonou" /></div>
-    <div class="field"><label for="pf-mgr">Responsable de flotte</label>
+    <div class="field"><label for="pf-mgr">Votre nom</label>
       <input id="pf-mgr" value="${esc(profile?.manager || "")}" placeholder="Ex : Koffi Mensah" /></div>
     <button class="btn block" id="pf-save">Enregistrer</button>
     <button class="btn ghost block" id="pf-backup" style="margin-top:.6rem">💾 Sauvegarde des données</button>
-    <button class="btn ghost block" id="pf-cloud" style="margin-top:.6rem">☁️ Compte et synchronisation</button>
   `);
-  qs("#pf-cloud", overlay).addEventListener("click", () => { overlay.remove(); FleetCloud.openPanel(); });
   qs("#pf-backup", overlay).addEventListener("click", () => { overlay.remove(); FleetBackup.openPanel(); });
   qs("#pf-save", overlay).addEventListener("click", async () => {
     const org = qs("#pf-org", overlay).value.trim();
@@ -412,6 +410,7 @@ async function openProfileModal() {
 let dashFilter = "all";
 
 async function renderDashboard(root) {
+  const who = await FleetShare.me();
   const [vehicles, maintenances, issues, profile, allDocs] = await Promise.all([
     Data.getVehicles(), Data.getAllMaintenances(), Data.getAllIssues(), Data.getProfile(), Data.getAllDocuments(),
   ]);
@@ -441,6 +440,7 @@ async function renderDashboard(root) {
             <span class="vehicle-icon">${VEHICLE_ICONS[v.type] || "⚙️"}</span>
             <span class="vehicle-info">
               <span class="name">${esc(v.brand)} ${esc(v.model)}</span>
+              ${v.owner && v.owner !== who.id ? `<span class="received">Reçu de ${esc(v.ownerName)}</span>` : ""}
               <span class="meta">${[hasCategory(v) ? `${categoryOf(v).icon} ${categoryOf(v).label}` : "⚠️ Catégorie à définir", v.type, v.plate, `${fmtNum(v.mileage)} km`].filter(Boolean).join(" · ")}</span>
               <span class="label">${esc(s.label)}${docRowTag(docs.filter((d) => d.vehicleId === v.id)) ? ` · ${docRowTag(docs.filter((d) => d.vehicleId === v.id))}` : ""}</span>
             </span>
@@ -463,6 +463,7 @@ async function renderDashboard(root) {
         <p class="disclaimer">${SCORE_DISCLAIMER}</p>
       </main>
       <div class="bottom-bar"><div class="bottom-bar-inner">
+        <div class="share-row"><button class="btn ghost" id="btn-send">Partager</button><button class="btn ghost" id="btn-receive">Recevoir</button></div>
         <a class="btn block" href="#/nouveau">+ Ajouter un véhicule</a>
       </div></div>
     </div>
@@ -471,6 +472,8 @@ async function renderDashboard(root) {
   qs("#btn-direction").addEventListener("click", () => { location.hash = "#/direction"; });
   qsa("[data-filter]", root).forEach((b) => b.addEventListener("click", () => { dashFilter = b.dataset.filter; render(); }));
   FleetBackup.bindBanner(root);
+  qs("#btn-send").addEventListener("click", FleetShare.openSend);
+  qs("#btn-receive").addEventListener("click", FleetShare.openReceive);
 }
 
 function renderNewVehicle(root, existing) {
@@ -662,6 +665,8 @@ async function renderVehicleDetail(root, id) {
     return;
   }
 
+  const who = await FleetShare.me();
+  const foreign = !!vehicle.owner && vehicle.owner !== who.id;
   const s = computeScore(vehicle, maintenances, issues);
   const sortedM = [...maintenances].sort((a, b) => (a.date < b.date ? 1 : -1));
   const sortedI = [...issues].sort((a, b) => (!!a.resolved !== !!b.resolved ? (a.resolved ? 1 : -1) : (a.date < b.date ? 1 : -1)));
@@ -724,7 +729,8 @@ async function renderVehicleDetail(root, id) {
 
         <section class="item-grid">${itemsHTML}</section>
 
-        <div class="action-row">
+        ${foreign ? `<p class="disclaimer">Fiche reçue de ${esc(vehicle.ownerName)}, seul autorisé à la modifier. Vos saisies lui parviendront quand vous lui partagerez ce véhicule.</p>` : ""}
+        <div class="action-row" ${foreign ? "hidden" : ""}>
           <a class="btn ghost" href="#/modifier/${id}">✏️ Modifier</a>
           <button class="btn ghost" data-action="intervals">⚙️ Seuils</button>
         </div>
@@ -1011,7 +1017,7 @@ async function render() {
       await renderVehicleDetail(root, Number(segments[1]));
     } else if (segments[0] === "modifier" && segments[1]) {
       const vv = await Data.getVehicle(Number(segments[1]));
-      if (!vv) { location.hash = "#/"; return; }
+      if (!vv || (vv.owner && vv.owner !== (await FleetShare.me()).id)) { location.hash = "#/"; return; }
       renderNewVehicle(root, vv);
     } else if (segments[0] === "entretien" && segments[1]) {
       renderNewMaintenance(root, Number(segments[1]));
